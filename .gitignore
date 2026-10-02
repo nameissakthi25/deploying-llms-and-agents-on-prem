@@ -1,0 +1,7 @@
+.env
+.spotify-tokens.json
+__pycache__/
+*.pyc
+.venv/
+.chainlit/
+.files/

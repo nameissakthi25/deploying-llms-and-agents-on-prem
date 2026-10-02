@@ -1,0 +1,18 @@
+# the model client and the graph
+openai>=1.0
+langgraph>=0.2
+langchain-openai>=0.2
+langchain-core>=0.3
+
+# guardrails
+guardrails-ai>=0.5
+
+# tracing
+arize-phoenix-otel
+openinference-instrumentation-openai
+opentelemetry-sdk
+
+# spotify + ui
+httpx
+python-dotenv
+chainlit
