@@ -1,7 +1,27 @@
+# Credentials. The Spotify client secret and refresh token live here.
 .env
+.env.local
 .spotify-tokens.json
+*.pem
+*.key
+
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/
+venv/
+*.egg-info/
+
+# Jupyter
+.ipynb_checkpoints/
+.virtual_documents/
+
+# Chainlit
 .chainlit/
 .files/
+chainlit.md
+
+# Editors / OS
+.DS_Store
+.vscode/
+.idea/
