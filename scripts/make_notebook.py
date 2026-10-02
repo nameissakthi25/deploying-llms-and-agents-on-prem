@@ -338,9 +338,14 @@ while it runs. That difference is one conditional edge.
 """)
 
 md("""
-## 6 · The model, and one tool
+## 6 · The model, and one real tool
 
 `ChatOpenAI` pointed at our own server. Same two arguments as before.
+
+The tool calls **Open-Meteo** — a real forecast API, free, no key. A hardcoded
+string would make the loop easier to read and prove nothing: the point of a
+tool is that it returns something the model could not have known. Today's
+weather in Chennai is not in any model's weights.
 """)
 
 code("""
@@ -354,12 +359,58 @@ llm = ChatOpenAI(
     temperature=0,
     extra_body={"chat_template_kwargs": {"enable_thinking": False}},
 )
+""")
+
+code("""
+import urllib.parse
+
+# WMO weather codes, the ones you actually see.
+WMO = {0: "clear", 1: "mainly clear", 2: "partly cloudy", 3: "overcast",
+       45: "fog", 48: "rime fog", 51: "light drizzle", 53: "drizzle",
+       55: "heavy drizzle", 61: "light rain", 63: "rain", 65: "heavy rain",
+       80: "rain showers", 81: "rain showers", 82: "violent rain showers",
+       95: "thunderstorm", 96: "thunderstorm with hail"}
+
+def _fetch(url):
+    with urllib.request.urlopen(url, timeout=20) as r:
+        return json.load(r)
 
 @tool
 def get_weather(city: str) -> str:
-    \"\"\"Current weather for a city.\"\"\"
-    return f"{city}: 31C, light rain expected around 6pm"
+    \"\"\"Current weather and today's rain chance for a city.\"\"\"
+    geo = _fetch("https://geocoding-api.open-meteo.com/v1/search?"
+                 + urllib.parse.urlencode({"name": city, "count": 1}))
+    if not geo.get("results"):
+        return f"No such place: {city}"
+    place = geo["results"][0]
 
+    fc = _fetch("https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode({
+        "latitude": place["latitude"], "longitude": place["longitude"],
+        "current": "temperature_2m,precipitation,weather_code",
+        "hourly": "precipitation_probability",
+        "forecast_days": 1, "timezone": "auto",
+    }))
+    now = fc["current"]
+    probs = fc["hourly"]["precipitation_probability"]
+    times = fc["hourly"]["time"]
+
+    # Only hours still ahead. "Rain at 3am" is not useful advice at 7pm.
+    ahead = [i for i, t in enumerate(times) if t >= now["time"]] or list(range(len(times)))
+    peak = max(ahead, key=lambda i: probs[i])
+
+    return (f"{place['name']}, {place.get('country','')}: "
+            f"{now['temperature_2m']}C, {WMO.get(now['weather_code'], 'unknown')}. "
+            f"Highest rain chance left today is {probs[peak]}% around {times[peak][11:16]}.")
+
+print(get_weather.invoke({"city": "Chennai"}))
+""")
+
+md("""
+That number came from a server, seconds ago. Run the cell again tomorrow and it
+changes — which is the whole reason the agent needs the tool.
+""")
+
+code("""
 llm_with_tools = llm.bind_tools([get_weather])
 print("bound:", [t.name for t in [get_weather]])
 """)
