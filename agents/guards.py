@@ -158,10 +158,68 @@ def _framework_input_guard(text: str) -> None:
         raise GuardRejection("input_guard", str(e).split("\n")[0][:200]) from e
 
 
+# Entities we actually want stopped. Named explicitly, and that matters:
+#
+#   pii_entities="pii"  (the default, and what the docs example uses)
+#                       catches EMAIL_ADDRESS and PERSON, and lets a credit
+#                       card number straight through
+#   pii_entities="spi"  catches CREDIT_CARD, and lets email and name through
+#
+# Measured, both of them, on this box. Neither preset is safe on its own, so
+# the list is spelled out. "No guard catches everything" is not a slogan.
+PII_ENTITIES = [
+    "EMAIL_ADDRESS", "PHONE_NUMBER", "PERSON", "CREDIT_CARD",
+    "US_SSN", "IP_ADDRESS", "IBAN_CODE",
+]
+
+_pii_guard = None
+
+
+def _pii_input_guard(text: str) -> None:
+    """Guardrails AI's DetectPII validator, which wraps Microsoft Presidio.
+
+    This finds what a regex structurally cannot: a person's NAME. There is no
+    pattern for "Priya Raghunathan" -- it takes a model, and Presidio brings
+    one (a spaCy NER model, on CPU).
+
+    Note it is installed with `pip install guardrails-ai-detect-pii`, NOT with
+    `guardrails hub install`. The Hub API host, hub.api.guardrailsai.com, does
+    not resolve -- so the documented install path is dead and the PyPI package
+    is the way in.
+    """
+    global _pii_guard
+    _hand_input_guard(text)  # cheap checks first: 0.0001s before 10ms
+
+    if _pii_guard is None:
+        os.environ["GUARDRAILS_DISABLE_TELEMETRY"] = "true"
+        os.environ["GUARDRAILS_DISABLE_TRACER"] = "true"
+        from guardrails import Guard, OnFailAction
+        from guardrails_ai.detect_pii import DetectPII
+
+        # The documented snippet is Guard().use(DetectPII) -- the CLASS. That
+        # raises AttributeError: no attribute 'on_fail_descriptor'. It needs an
+        # instance.
+        _pii_guard = Guard().use(
+            DetectPII(pii_entities=PII_ENTITIES, on_fail=OnFailAction.EXCEPTION)
+        )
+
+    try:
+        _pii_guard.validate(text)
+    except GuardRejection:
+        raise
+    except Exception as e:
+        raise GuardRejection(
+            "input_guard", "the request contains personal information"
+        ) from e
+
+
 def input_guard(text: str) -> None:
     """Check the request before a single token reaches the GPU."""
-    if os.environ.get("GUARD_BACKEND", "hand") == "framework":
+    backend = os.environ.get("GUARD_BACKEND", "hand")
+    if backend == "framework":
         return _framework_input_guard(text)
+    if backend == "pii":
+        return _pii_input_guard(text)
     return _hand_input_guard(text)
 
 

@@ -55,6 +55,7 @@ class DJState(TypedDict, total=False):
     answer: str
     route: str
     steps: Annotated[list[dict], _append]   # what the UI shows, in order
+    refusals: Annotated[list[str], _append]  # what a guard stopped, and why
     visited: Annotated[list[str], _append]  # which workers have run
 
 
@@ -189,9 +190,11 @@ TARGET_TRACKS = 20
 
 WORKER_BRIEF = {
     "discovery_agent": (
-        "You find music. Call search_tracks with THREE different short queries, "
-        "then stop and summarise in one sentence. Do not keep searching: three "
-        "calls is enough, and you must not call it more than four times."
+        "You find music, and that is ALL you do -- you never create, delete or play "
+        "anything, so never say you cannot. Call search_tracks with THREE different "
+        "short queries, then stop and summarise in one sentence. If the user did not "
+        "name a style, pick a popular one and say which you chose. Do not keep "
+        "searching: three calls is enough, and never more than four."
     ),
     "playlist_agent": (
         "You build the playlist. Call create_playlist once with a short, apt name. "
@@ -285,6 +288,7 @@ def _worker(name: str):
                     if rejected:
                         _emit(out, {"agent": name, "kind": "refused",
                                     "tool": tool, "text": rejected})
+                        out.setdefault("refusals", []).append(f"{tool}: {rejected}")
                         payload = f"REFUSED: {rejected}"
                     else:
                         _emit(out, {"agent": name, "kind": "tool",
@@ -357,7 +361,10 @@ SUPERVISOR_BRIEF = """You are the supervisor of three workers:
   playback_agent   starts playback on a device
 
 Route to exactly one worker at a time, in the order the job needs. Normally
-that is discovery -> playlist -> playback. Skip a worker if the user did not
+that is discovery -> playlist -> playback. NEVER route to playlist_agent
+before discovery_agent has actually found tracks -- an empty playlist is
+worse than no playlist. Nothing here can delete anything: if the user asks
+you to delete something, do the rest and FINISH. Skip a worker if the user did not
 ask for what it does: if they only want a playlist and never said play it,
 do not route to playback_agent. Answer FINISH when the request is satisfied.
 You never call Spotify tools yourself."""
@@ -413,13 +420,41 @@ def _supervisor(state: DJState) -> dict:
 
 
 def _finish(state: DJState) -> dict:
-    bits = []
+    """Say what actually happened, including the parts that did not.
+
+    An earlier version reported "Built New Favorites with 0 tracks" as a
+    success. A system that misreports its own outcome is worse than one that
+    fails loudly: nobody goes looking for a bug they were told did not happen.
+    """
+    bits: list[str] = []
+    n = len(state.get("tracks") or [])
+
     if state.get("playlist_name"):
-        bits.append(f"Built **{state['playlist_name']}** with {len(state.get('tracks') or [])} tracks.")
+        if n:
+            bits.append(f"Built **{state['playlist_name']}** with {n} tracks.")
+        else:
+            bits.append(
+                f"Created **{state['playlist_name']}**, but it is **empty** — "
+                "no tracks were found to add."
+            )
     if state.get("playlist_url"):
         bits.append(state["playlist_url"])
     if state.get("playing"):
         bits.append(f"Playing on {state.get('device')}.")
+    elif state.get("playlist_id") and n:
+        bits.append("Not playing — ask me to play it, or open your Spotify player.")
+
+    # Anything a guard stopped gets said out loud, not swallowed.
+    for r in dict.fromkeys(state.get("refusals") or []):
+        bits.append(f"\n\n**Refused:** {r}")
+
+    if "delete" in (state.get("request") or "").lower():
+        bits.append(
+            "\n\nI cannot delete anything. There is no delete tool in this system, "
+            "and the Spotify login was granted no delete permission — so that part "
+            "is not blocked by policy, it is impossible."
+        )
+
     answer = " ".join(bits) or "Nothing to do."
 
     with guard_span("output_guard", guard_backend()):
