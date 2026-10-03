@@ -20,7 +20,7 @@ from openai import OpenAI
 
 from agents import spotify
 from agents.guards import GuardRejection, guard_backend, input_guard, output_guard, tool_guard
-from agents.observability import guard_span, tool_span, tracer
+from agents.observability import current_trace_id, guard_span, tool_span, tracer
 
 # Steps are pushed to a listener as they happen, not collected and shown at
 # the end. A 25-second silence followed by everything at once reads as a
@@ -500,8 +500,24 @@ def run(request: str, on_step=None) -> DJState:
 
     with tracer().start_as_current_span("chat") as span:
         span.set_attribute("input.value", request)
-        with guard_span("input_guard", guard_backend()):
-            input_guard(request)
+        try:
+            with guard_span("input_guard", guard_backend()):
+                input_guard(request)
+        except GuardRejection as e:
+            # A refusal is a result, not an absence of one. Emit it as a step so
+            # the UI can show WHERE it stopped, and carry the trace id on the
+            # exception -- by the time the caller catches this the span context
+            # is gone, and a refusal you cannot open in Phoenix teaches nothing.
+            span.set_attribute("output.value", f"refused by {e.guard}: {e.reason}")
+            e.trace_id = current_trace_id()
+            if on_step:
+                try:
+                    on_step({"agent": e.guard, "kind": "refused",
+                             "tool": guard_backend(), "text": e.reason})
+                except Exception:
+                    pass
+            raise
+
         state = _graph.invoke({"request": request}, {"recursion_limit": 25})
         span.set_attribute("output.value", str(state.get("answer", ""))[:500])
         return state

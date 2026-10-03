@@ -17,6 +17,25 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
+# Only spans we actually asked for. Installing guardrails-ai pulls in
+# traceloop-sdk, which pulls in 39 opentelemetry-instrumentation-* packages --
+# including FastAPI. The result is that Chainlit's own web server starts
+# tracing every avatar fetch and /user poll into the same project, and the
+# agent trees you came to look at are buried under hundreds of
+# `fastapi.endpoint` and `GET /avatars/{id}` spans.
+#
+# Nothing asked for that. It arrived as a transitive dependency of a PII
+# validator.
+KEEP_SCOPES = ("spotify-dj", "openinference")
+
+
+class OurSpansOnly(SimpleSpanProcessor):
+    def on_end(self, span) -> None:
+        scope = getattr(span, "instrumentation_scope", None)
+        name = getattr(scope, "name", "") or ""
+        if name.startswith(KEEP_SCOPES):
+            super().on_end(span)
+
 PROJECT = os.environ.get("PHOENIX_PROJECT_NAME", "spotify-dj")
 
 _tracer = None
@@ -40,7 +59,7 @@ def setup_tracing():
             # Simple, not batching: spans show up in the UI the moment they end.
             # In production you want batching; in a demo you want the room to
             # watch it land while you are still talking.
-            SimpleSpanProcessor(
+            OurSpansOnly(
                 OTLPSpanExporter(
                     endpoint=os.environ.get(
                         "PHOENIX_COLLECTOR_ENDPOINT",

@@ -51,10 +51,13 @@ pkill -f "jupyter-lab" 2>/dev/null || true
 sleep 1
 setsid nohup .venv/bin/jupyter lab > /tmp/jupyter.log 2>&1 < /dev/null & disown || true
 
-echo "== chainlit"
+echo "== chainlit  (GUARD_BACKEND=${GUARD_BACKEND:-pii})"
 pkill -f "chainlit run" 2>/dev/null || true
 sleep 1
-setsid nohup .venv/bin/chainlit run ui/app.py --host 0.0.0.0 --port 8001 --headless \
+# pii = injection phrases AND Presidio-backed PII detection. Costs ~10ms and
+# 788MB of venv, and is the only backend that catches a person's name.
+GUARD_BACKEND="${GUARD_BACKEND:-pii}" setsid nohup .venv/bin/chainlit run ui/app.py \
+  --host 0.0.0.0 --port 8001 --headless \
   > /tmp/chainlit.log 2>&1 < /dev/null & disown || true
 
 sleep 25
